@@ -69,7 +69,9 @@ The schedule's Quick Add field searches songs and media by name and accepts
 scripture references such as `Joh 1` (the whole chapter) or
 `John 1:1-14 (CSB)`. When no translation is included, Quick Add uses the last
 translation selected in the Scripture Browser. Use Up/Down to choose a result
-and Enter to insert it after the currently selected schedule item.
+and inspect its lyrics, verses, or media in the adjacent preview. Video and
+audio previews play only when requested. Press Enter to insert the highlighted
+result after the currently selected schedule item.
 
 The interface follows the operating system's light or dark appearance and
 updates automatically when that preference changes. Scrollbars and controls

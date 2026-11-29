@@ -8,8 +8,18 @@ from pathlib import Path
 from typing import Literal, cast
 
 from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer, Signal
-from PySide6.QtGui import QKeyEvent
-from PySide6.QtWidgets import QFrame, QLabel, QLineEdit, QListWidget, QListWidgetItem, QVBoxLayout, QWidget
+from PySide6.QtGui import QGuiApplication, QKeyEvent
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
 
 from app.models.service import (
     AudioItem,
@@ -29,6 +39,7 @@ from app.stores.song_store import SongStore
 from app.utils.bible_utils import find_verses, format_reference, parse_reference
 from app.utils.icons import media_icon, scripture_icon, song_icon
 from app.utils.song_utils import normalize_search_text, resolve_verse_order
+from app.widgets.quick_add_preview import QuickAddPreview
 
 _TRANSLATION_RE = re.compile(r"^(?P<reference>.+?)\s*\((?P<translation>[^()]+)\)\s*$")
 _MEDIA_DIRECTORIES = (
@@ -63,6 +74,7 @@ class QuickAddSearch(QWidget):
         self._song_store = song_store
         self._bible_store = bible_store
         self._results: list[QuickAddResult] = []
+        self._last_query = ""
 
         self._search = QLineEdit()
         self._search.setClearButtonEnabled(True)
@@ -75,9 +87,14 @@ class QuickAddSearch(QWidget):
             Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint,
         )
         self._popup.setObjectName("QuickAddPopup")
+        self._popup.setFrameShape(QFrame.Shape.StyledPanel)
         self._popup.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self._popup.installEventFilter(self)
         self._list = QListWidget()
         self._list.setMaximumHeight(220)
+        self._list.setMinimumWidth(120)
+        self._list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._preview = QuickAddPreview(song_store, bible_store)
         self._status = QLabel()
         self._status.setObjectName("QuickAddStatus")
         self._status.hide()
@@ -85,7 +102,12 @@ class QuickAddSearch(QWidget):
         popup_layout = QVBoxLayout(self._popup)
         popup_layout.setContentsMargins(1, 1, 1, 1)
         popup_layout.setSpacing(0)
-        popup_layout.addWidget(self._list)
+        results_layout = QHBoxLayout()
+        results_layout.setContentsMargins(0, 0, 0, 0)
+        results_layout.setSpacing(0)
+        results_layout.addWidget(self._list, 1, Qt.AlignmentFlag.AlignTop)
+        results_layout.addWidget(self._preview, 1)
+        popup_layout.addLayout(results_layout)
         popup_layout.addWidget(self._status)
         self._popup.hide()
 
@@ -98,8 +120,12 @@ class QuickAddSearch(QWidget):
         self._timer.setSingleShot(True)
         self._timer.setInterval(140)
         self._timer.timeout.connect(self._refresh_results)
-        self._search.textChanged.connect(lambda _text: self._timer.start())
+        self._focus_timer = QTimer(self)
+        self._focus_timer.setSingleShot(True)
+        self._focus_timer.timeout.connect(self._hide_if_focus_left)
+        self._search.textChanged.connect(self._on_query_changed)
         self._list.itemActivated.connect(lambda _item: self._insert_current())
+        self._list.currentRowChanged.connect(self._preview_row)
         song_store.songs_changed.connect(lambda _songs: self._refresh_results())
         if not song_store.songs:
             song_store.load_songs_async()
@@ -107,24 +133,32 @@ class QuickAddSearch(QWidget):
             bible_store.load_index()
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 (Qt override)
-        if watched is self._search and event.type() == QEvent.Type.FocusIn:
+        if watched is self._popup and event.type() == QEvent.Type.Hide:
+            self._preview.clear()
+        elif watched is self._search and event.type() == QEvent.Type.FocusIn:
+            self._focus_timer.stop()
             self.input_focus_changed.emit(True)
         elif watched is self._search and event.type() == QEvent.Type.FocusOut:
             self.input_focus_changed.emit(False)
+            self._focus_timer.start(0)
         elif watched is self._search and event.type() == QEvent.Type.KeyPress:
             key_event = event if isinstance(event, QKeyEvent) else None
             if key_event is not None and key_event.key() in (
                 Qt.Key.Key_Return,
                 Qt.Key.Key_Enter,
             ):
-                self._insert_first_result()
+                if self._timer.isActive():
+                    self._refresh_results()
+                self._insert_current()
                 return True
-            if key_event is not None and self._results:
-                if key_event.key() == Qt.Key.Key_Down:
+            if key_event is not None and key_event.key() in (Qt.Key.Key_Down, Qt.Key.Key_Up):
+                if self._timer.isActive():
+                    self._refresh_results()
+                if self._results and key_event.key() == Qt.Key.Key_Down:
                     next_row = min(self._list.currentRow() + 1, len(self._results) - 1)
                     self._list.setCurrentRow(next_row)
                     return True
-                if key_event.key() == Qt.Key.Key_Up:
+                if self._results:
                     self._list.setCurrentRow(max(self._list.currentRow() - 1, 0))
                     return True
             if key_event is not None and key_event.key() == Qt.Key.Key_Escape:
@@ -132,8 +166,33 @@ class QuickAddSearch(QWidget):
                 return True
         return super().eventFilter(watched, event)
 
+    def _on_query_changed(self, _text: str) -> None:
+        self._preview.clear()
+        self._popup.hide()
+        self._timer.start()
+
+    def _hide_if_focus_left(self) -> None:
+        focus = QApplication.focusWidget()
+        if focus is not self._search and not (focus and self._popup.isAncestorOf(focus)):
+            self._popup.hide()
+
+    def _preview_row(self, row: int) -> None:
+        if 0 <= row < len(self._results):
+            result = self._results[row]
+            self._preview.show_result(result.kind, result.label, result.value)
+        else:
+            self._preview.clear()
+
     def _refresh_results(self) -> None:
+        self._timer.stop()
         query = self._search.text().strip()
+        row = self._list.currentRow()
+        selected = (
+            self._results[row]
+            if query == self._last_query and 0 <= row < len(self._results)
+            else None
+        )
+        self._last_query = query
         self._results = []
         self._list.clear()
         if len(query) < 2:
@@ -187,18 +246,41 @@ class QuickAddSearch(QWidget):
             self._list.addItem(item)
 
         self._list.setVisible(bool(self._results))
+        self._preview.setVisible(bool(self._results))
         self._status.setText("No matching songs, scripture, or media" if not self._results else "")
         self._status.setVisible(not self._results)
         if self._results:
-            self._list.setCurrentRow(0)
+            selected_row = next(
+                (
+                    index for index, result in enumerate(self._results)
+                    if selected is not None
+                    and result.kind == selected.kind
+                    and result.value == selected.value
+                ),
+                0,
+            )
+            self._list.setCurrentRow(selected_row)
             row_height = max(self._list.sizeHintForRow(0), 24)
             self._list.setFixedHeight(min(220, row_height * min(len(self._results), 8) + 2))
         self._show_popup()
 
     def _show_popup(self) -> None:
-        self._popup.setFixedWidth(self._search.width())
-        self._popup.adjustSize()
+        anchor = self._search.mapToGlobal(QPoint(0, 0))
         position = self._search.mapToGlobal(QPoint(0, self._search.height()))
+        screen = QGuiApplication.screenAt(anchor) or QGuiApplication.primaryScreen()
+        geometry = screen.availableGeometry() if screen is not None else None
+        width = max(self._search.width(), 600) if self._results else self._search.width()
+        if geometry is not None:
+            width = min(width, geometry.width())
+        self._popup.setFixedWidth(width)
+        self._popup.adjustSize()
+        if geometry is not None:
+            x = max(geometry.left(), min(position.x(), geometry.right() - width + 1))
+            y = position.y()
+            if y + self._popup.height() > geometry.bottom() + 1:
+                y = self._search.mapToGlobal(QPoint(0, 0)).y() - self._popup.height()
+            y = max(geometry.top(), min(y, geometry.bottom() - self._popup.height() + 1))
+            position = QPoint(x, y)
         self._popup.move(position)
         self._popup.show()
         self._popup.raise_()

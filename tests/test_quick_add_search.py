@@ -2,16 +2,17 @@ from __future__ import annotations
 
 import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QEvent, Qt
-from PySide6.QtGui import QFocusEvent
+from PySide6.QtCore import QEvent, Qt, QThreadPool, QUrl
+from PySide6.QtGui import QColor, QFocusEvent, QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QLineEdit, QVBoxLayout, QWidget
 
 from app.models.bible import BibleBook, BibleChapter, BibleIndexEntry, BibleTranslation, BibleVerse
 from app.models.service import Service, TextItem
@@ -177,6 +178,215 @@ class QuickAddSearchTests(unittest.TestCase):
         assert self.service_store.service is not None
         self.assertEqual(len(self.service_store.service.items), 1)
         self.assertEqual(self.service_store.service.items[0].title, "Crown Him with Many Crowns")
+
+    def test_arrow_selection_previews_and_inserts_the_selected_song(self) -> None:
+        self.song_store._songs.append(
+            Song(
+                id="song-2",
+                title="Crown Him with Many Crowns",
+                author="Matthew Bridges",
+                verses=[Verse("v1", "Alternate lyrics")],
+            )
+        )
+        widget = QuickAddSearch(self.service_store, self.song_store, self.bible_store)
+        widget._search.setText("Crown Him")
+        widget._refresh_results()
+        self.assertIn("Crown Him with many crowns", widget._preview._text.toPlainText())
+
+        QTest.keyClick(widget._search, Qt.Key.Key_Down)
+
+        self.assertIn("Alternate lyrics", widget._preview._text.toPlainText())
+        self.song_store._songs[1].author = "Updated author"
+        widget._refresh_results()
+        self.assertIn("Alternate lyrics", widget._preview._text.toPlainText())
+        assert self.service_store.service is not None
+        self.assertEqual(len(self.service_store.service.items), 0)
+        QTest.keyClick(widget._search, Qt.Key.Key_Return)
+        inserted = self.service_store.service.items[0]
+        self.assertEqual(inserted.song_id, "song-2")
+        self.assertEqual(inserted.slides[0].content, "Alternate lyrics")
+
+    def test_arrow_navigation_uses_the_latest_debounced_search(self) -> None:
+        self.song_store._songs.append(
+            Song("song-2", "Crown Him alternate", verses=[Verse("v1", "Alternate lyrics")])
+        )
+        widget = QuickAddSearch(self.service_store, self.song_store, self.bible_store)
+        widget._search.setText("Crown Him")
+        QTest.keyClick(widget._search, Qt.Key.Key_Down)
+        self.assertIn("Alternate lyrics", widget._preview._text.toPlainText())
+        QTest.keyClick(widget._search, Qt.Key.Key_Return)
+        assert self.service_store.service is not None
+        self.assertEqual(self.service_store.service.items[0].song_id, "song-2")
+
+    def test_visible_popup_keeps_focus_and_mouse_selection_updates_preview(self) -> None:
+        self.song_store._songs.append(
+            Song("song-2", "Crown Him alternate", verses=[Verse("v1", "Alternate lyrics")])
+        )
+        parent = QWidget()
+        layout = QVBoxLayout(parent)
+        widget = QuickAddSearch(self.service_store, self.song_store, self.bible_store)
+        other = QLineEdit()
+        layout.addWidget(widget)
+        layout.addWidget(other)
+        parent.show()
+        QTest.qWait(50)
+        widget._search.setFocus()
+        QTest.qWait(50)
+        widget._search.setText("Crown Him")
+        widget._refresh_results()
+        QTest.qWait(100)
+        self.assertTrue(widget._popup.isVisible())
+        self.assertIs(QApplication.focusWidget(), widget._search)
+        item = widget._list.item(1)
+        QTest.mouseClick(
+            widget._list.viewport(), Qt.MouseButton.LeftButton,
+            pos=widget._list.visualItemRect(item).center(),
+        )
+        self.assertIn("Alternate lyrics", widget._preview._text.toPlainText())
+        other.setFocus()
+        QTest.qWait(50)
+        self.assertFalse(widget._popup.isVisible())
+        parent.close()
+
+    def test_scripture_preview_does_not_change_active_translation(self) -> None:
+        other = BibleTranslation("other", "Other", "OTH", "en")
+        self.bible_store._active = other
+        self.bible_store._preferred_translation_id = "other"
+        widget = QuickAddSearch(self.service_store, self.song_store, self.bible_store)
+        with patch("app.widgets.quick_add_preview.bible_repo.load_bible", return_value=self.translation):
+            widget._search.setText("John 1:2-3 (CSB)")
+            widget._refresh_results()
+            self._wait_for(lambda: "Verse 3" in widget._preview._text.toPlainText())
+            QThreadPool.globalInstance().waitForDone()
+
+        text = widget._preview._text.toPlainText()
+        self.assertIn("John 1:2-3 (CSB)", text)
+        self.assertIn("1:2  Verse 2", text)
+        self.assertIn("1:3  Verse 3", text)
+        self.assertNotIn("Verse 4", text)
+        self.assertIs(self.bible_store.active_translation, other)
+        self.assertEqual(self.bible_store.preferred_translation_id, "other")
+        assert self.service_store.service is not None
+        self.assertEqual(self.service_store.service.items, [])
+
+    def test_missing_scripture_reference_is_explained(self) -> None:
+        self.bible_store._active = self.translation
+        widget = QuickAddSearch(self.service_store, self.song_store, self.bible_store)
+        widget._search.setText("John 99:1 (CSB)")
+        widget._refresh_results()
+        self._wait_for(lambda: "Preview unavailable" in widget._preview._text.toPlainText())
+        QThreadPool.globalInstance().waitForDone()
+        self.assertIn("No verses found", widget._preview._text.toPlainText())
+        assert self.service_store.service is not None
+        self.assertEqual(self.service_store.service.items, [])
+
+    def test_image_preview_and_stale_scripture_result(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "Crown picture.png"
+            image = QImage(32, 24, QImage.Format.Format_RGB32)
+            image.fill(QColor("red"))
+            self.assertTrue(image.save(str(path)))
+            directories = (("image", path.parent, {".png"}),)
+            widget = QuickAddSearch(self.service_store, self.song_store, self.bible_store)
+            with patch("app.widgets.quick_add_search._MEDIA_DIRECTORIES", directories):
+                widget._search.setText("Crown")
+                widget._refresh_results()
+                widget._list.setCurrentRow(1)
+                self._wait_for(lambda: not widget._preview._image.pixmap().isNull())
+                self.assertEqual(widget._preview._stack.currentWidget(), widget._preview._image)
+                QThreadPool.globalInstance().waitForDone()
+
+        started = threading.Event()
+        release = threading.Event()
+
+        def delayed_scripture(*_args: object) -> str:
+            started.set()
+            if not release.wait(5):
+                raise TimeoutError("Preview test worker did not resume")
+            return "Stale scripture"
+
+        with patch("app.widgets.quick_add_preview._scripture_text", side_effect=delayed_scripture):
+            try:
+                widget._search.setText("John 1:1 (CSB)")
+                widget._refresh_results()
+                self._wait_for(started.is_set)
+                widget._search.setText("Crown")
+                widget._refresh_results()
+                self.assertIn("Crown Him with many crowns", widget._preview._text.toPlainText())
+            finally:
+                release.set()
+                QThreadPool.globalInstance().waitForDone()
+                QApplication.processEvents()
+        self.assertNotIn("Stale scripture", widget._preview._text.toPlainText())
+
+    def test_unreadable_image_preview_shows_error(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "Crown invalid.png"
+            path.write_bytes(b"not an image")
+            directories = (("image", path.parent, {".png"}),)
+            widget = QuickAddSearch(self.service_store, self.song_store, self.bible_store)
+            with patch("app.widgets.quick_add_search._MEDIA_DIRECTORIES", directories):
+                widget._search.setText("Crown")
+                widget._refresh_results()
+                widget._list.setCurrentRow(1)
+                self._wait_for(lambda: "Preview unavailable" in widget._preview._text.toPlainText())
+                QThreadPool.globalInstance().waitForDone()
+                self.assertIn("Could not load image", widget._preview._text.toPlainText())
+
+    def test_audio_preview_requires_play_and_stops_when_selection_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "Crown audio.wav"
+            path.touch()
+            directories = (("audio", path.parent, {".wav"}),)
+            widget = QuickAddSearch(self.service_store, self.song_store, self.bible_store)
+            with patch("app.widgets.quick_add_search._MEDIA_DIRECTORIES", directories):
+                widget._search.setText("Crown")
+                widget._refresh_results()
+                with patch.object(widget._preview._player, "setSource") as source, patch.object(
+                    widget._preview._player, "play"
+                ) as play, patch.object(
+                    widget._preview._player, "stop", wraps=widget._preview._player.stop
+                ) as stop:
+                    widget._list.setCurrentRow(1)
+                    self.assertFalse(widget._preview._controls.isHidden())
+                    source.assert_called_with(QUrl.fromLocalFile(str(path.resolve())))
+                    play.assert_not_called()
+                    QTest.mouseClick(widget._preview._play, Qt.MouseButton.LeftButton)
+                    play.assert_called_once()
+                    stop.reset_mock()
+                    widget._list.setCurrentRow(0)
+                    stop.assert_called()
+                    source.assert_called_with(QUrl())
+                    self.assertTrue(widget._preview._controls.isHidden())
+                    widget._list.setCurrentRow(1)
+                    stop.reset_mock()
+                    widget._popup.hide()
+                    stop.assert_called()
+                    source.assert_called_with(QUrl())
+
+    def test_video_preview_displays_player_without_autoplay(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "Crown video.mp4"
+            path.write_bytes(b"video")
+            directories = (("video", path.parent, {".mp4"}),)
+            widget = QuickAddSearch(self.service_store, self.song_store, self.bible_store)
+            with patch("app.widgets.quick_add_search._MEDIA_DIRECTORIES", directories):
+                widget._search.setText("Crown")
+                widget._refresh_results()
+                with patch.object(widget._preview._player, "setSource"), patch.object(
+                    widget._preview._player, "play"
+                ) as play:
+                    widget._list.setCurrentRow(1)
+                    self.assertIs(widget._preview._stack.currentWidget(), widget._preview._video)
+                    self.assertFalse(widget._preview._controls.isHidden())
+                    play.assert_not_called()
+
+    def _wait_for(self, condition) -> None:
+        for _ in range(100):
+            if condition():
+                return
+            QTest.qWait(20)
+        self.fail("Timed out waiting for preview")
 
     def test_explicit_translation_scripture_search_inserts_requested_verses(self) -> None:
         def activate_translation(_bible_id: str) -> None:

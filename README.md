@@ -44,6 +44,23 @@ On an installed Windows system, shared libraries default to
 recording locations can be changed from **Settings > Libraries**; restart the app
 after changing a location.
 
+When changing a library folder, choose **Use new folder** or compare the old
+and new contents and select items to copy from old to new. New-only items are
+never removed; differing items are replaced only when selected. Songs and
+Bibles are compared individually. If a copy fails, folder settings stay
+unchanged, but items already copied remain in the destination.
+
+Services saved by this version use references relative to the configured media
+library. Local files outside the library are copied into it on save, and
+services selected during a folder sync have their referenced media copied into
+the chosen media library. Missing media must be restored before those services
+can be saved or copied. Configure both services and media folders on each
+computer. Close the app and let the cloud provider finish syncing before
+opening the library on another computer. SQLite libraries must not be edited on
+multiple computers at the same time; ordinary cloud-folder sync cannot merge
+concurrent edits. Older versions of JDP Presenter cannot read the new portable
+media references.
+
 The Import dialog accepts Quelea song packs (`.qsp`) and OpenLyrics library
 archives (`.zip` containing `.xml` songs), as well as individual Quelea script
 and OpenLyrics XML files.

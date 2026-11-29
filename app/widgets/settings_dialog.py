@@ -1,8 +1,9 @@
 """Settings dialog: comprehensive app preferences with vertical tab navigation."""
 from __future__ import annotations
 
-from pathlib import Path
+import os
 from functools import partial
+from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtMultimedia import QMediaDevices
@@ -26,6 +27,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.persistence.library_sync import Comparison, LibraryKind, apply_selection, compare_libraries
+from app.persistence.paths import (
+    BIBLES_DIR,
+    MEDIA_DIR,
+    RECORDINGS_DIR,
+    SERVICES_DIR,
+    SONGS_DIR,
+)
 from app.stores.settings_store import SettingsStore
 from app.utils.hotkeys import (
     DEFAULT_HOTKEYS,
@@ -34,14 +43,9 @@ from app.utils.hotkeys import (
     conflicting_action,
     hotkey_label,
 )
+from app.widgets.background_operation import run_in_background
 from app.widgets.hotkey_capture_button import HotkeyCaptureButton
-from app.persistence.paths import (
-    BIBLES_DIR,
-    MEDIA_DIR,
-    RECORDINGS_DIR,
-    SERVICES_DIR,
-    SONGS_DIR,
-)
+from app.widgets.library_sync_dialog import LibrarySyncDialog
 
 
 class SettingsDialog(QDialog):
@@ -173,7 +177,7 @@ class SettingsDialog(QDialog):
             ("Media", "mediaDirectory", str(MEDIA_DIR)),
         )
         for label, setting_key, default_path in directories:
-            edit = QLineEdit(self._settings_store.get(setting_key, default_path))
+            edit = QLineEdit(self._settings_store.get(setting_key) or default_path)
             edit.setReadOnly(True)
             browse_button = QPushButton("Browse...")
             browse_button.clicked.connect(partial(self._browse_directory, setting_key, edit))
@@ -182,8 +186,15 @@ class SettingsDialog(QDialog):
             row.addWidget(browse_button)
             form.addRow(label, row)
             self._directory_edits[setting_key] = edit
+        self._initial_directories = {
+            key: edit.text() for key, edit in self._directory_edits.items()
+        }
 
-        note = QLabel("Location changes take effect after JDP Presenter restarts.")
+        note = QLabel(
+            "Location changes take effect after JDP Presenter restarts. "
+            "For cloud-synced libraries, use one computer at a time and let the cloud "
+            "sync finish before switching computers."
+        )
         note.setWordWrap(True)
         layout.addLayout(form)
         layout.addWidget(note)
@@ -381,11 +392,83 @@ class SettingsDialog(QDialog):
     def _on_page_changed(self, index: int) -> None:
         self._stack.setCurrentIndex(index)
 
+    @staticmethod
+    def _directory_path(value: str) -> Path:
+        return Path(os.path.expandvars(value)).expanduser().resolve()
+
+    def _prepare_library_changes(self) -> list[tuple[Comparison, set[str]]] | None:
+        kinds: dict[str, LibraryKind] = {
+            "biblesDirectory": "bibles",
+            "songsDirectory": "songs",
+            "mediaDirectory": "media",
+            "servicesDirectory": "services",
+        }
+        plans: list[tuple[Comparison, set[str]]] = []
+        for key, kind in kinds.items():
+            old_path = self._directory_path(self._initial_directories[key])
+            new_path = self._directory_path(self._directory_edits[key].text())
+            if old_path == new_path:
+                continue
+            prompt = QMessageBox(self)
+            prompt.setWindowTitle(f"Change {kind.title()} Folder")
+            prompt.setText(
+                f"Change the {kind} folder?\n\nOld: {old_path}\nNew: {new_path}"
+            )
+            prompt.setInformativeText(
+                "Compare and copy selected items from old to new, or use the new folder "
+                "without copying. The old folder is never changed."
+            )
+            sync_button = prompt.addButton("Compare and sync...", QMessageBox.ButtonRole.ActionRole)
+            new_button = prompt.addButton("Use new folder", QMessageBox.ButtonRole.ActionRole)
+            prompt.addButton(QMessageBox.StandardButton.Cancel)
+            prompt.exec()
+            clicked = prompt.clickedButton()
+            if clicked is new_button:
+                continue
+            if clicked is not sync_button:
+                return None
+            try:
+                comparison = run_in_background(
+                    self,
+                    f"Comparing {kind} libraries...",
+                    partial(compare_libraries, kind, old_path, new_path),
+                )
+            except Exception as exc:  # noqa: BLE001
+                QMessageBox.critical(self, "Library Comparison Failed", str(exc))
+                return None
+            dialog = LibrarySyncDialog(comparison, self)
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return None
+            plans.append((comparison, dialog.selected_keys()))
+        return plans
+
     def _save_and_accept(self) -> None:
         storage_changed = any(
-            edit.text() != self._settings_store.get(setting_key, edit.text())
+            edit.text() != self._initial_directories[setting_key]
             for setting_key, edit in self._directory_edits.items()
         )
+        plans = self._prepare_library_changes()
+        if plans is None:
+            return
+        old_media = self._directory_path(self._initial_directories["mediaDirectory"])
+        new_media = self._directory_path(self._directory_edits["mediaDirectory"].text())
+        try:
+            for comparison, keys in plans:
+                run_in_background(
+                    self,
+                    f"Copying selected {comparison.kind} items...",
+                    partial(
+                        apply_selection, comparison, keys, old_media=old_media, new_media=new_media
+                    ),
+                )
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(
+                self,
+                "Library Sync Failed",
+                f"{exc}\n\nFolder settings were not changed. Some selected items may "
+                "already have been copied to the new folder; the old folder was not changed.",
+            )
+            return
 
         # Integrations
         self._settings_store.set("openaiApiKey", self._openai_key_edit.text())

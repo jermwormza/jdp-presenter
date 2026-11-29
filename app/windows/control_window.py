@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
 from app.models.service import ImageItem, Service, Slide, TextItem, VideoItem
 from app.models.theme import default_theme
 from app.persistence import service_repo
-from app.persistence.paths import SERVICES_DIR, RECORDINGS_DIR
+from app.persistence.paths import MEDIA_DIR, SERVICES_DIR, RECORDINGS_DIR
 from app.stores.bible_store import BibleStore
 from app.stores.display_store import DisplayStore, preferred_output_screen
 from app.stores.media_store import MediaPlayerStore
@@ -80,6 +80,7 @@ from app.utils.window_state import (
 )
 from app.version import APP_VERSION
 from app.widgets.bible_browser import BibleBrowser
+from app.widgets.background_operation import run_in_background
 from app.widgets.export_dialog import ExportDialog
 from app.widgets.import_dialog import ImportDialog
 from app.widgets.media_browser import MediaBrowser
@@ -766,8 +767,29 @@ class ControlWindow(QMainWindow):
         if self._current_service_path is None:
             self._save_service_as()
         else:
-            service_repo.save_service_to_path(service, self._current_service_path)
+            self._write_service(service, self._current_service_path)
+
+    def _write_service(self, service: Service, path: str) -> bool:
+        data = service.to_json_dict()
+        media_root = Path(str(MEDIA_DIR))
+        try:
+            run_in_background(
+                self,
+                "Saving the service and copying referenced media...",
+                lambda: service_repo.save_service_data_to_path(data, Path(path), media_root),
+            )
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(self, "Save Service Failed", str(exc))
+            return False
+        if self._service_store.service is not service:
+            QMessageBox.warning(
+                self, "Service Changed", "The service was saved, but another service is now active."
+            )
+            return False
+        if service.to_json_dict() == data:
             self._service_store.mark_saved()
+        return True
+
     def _save_service_as(self) -> None:
         service = self._service_store.service
         if service is None:
@@ -783,9 +805,9 @@ class ControlWindow(QMainWindow):
         )
         if not path:
             return
-        service_repo.save_service_to_path(service, path)
+        if not self._write_service(service, path):
+            return
         self.set_current_service_path(path)
-        self._service_store.mark_saved()
     def _set_live(self, is_live: bool) -> None:
         self._output_store.set_live(is_live)
         self._output_store.set_black(not is_live)

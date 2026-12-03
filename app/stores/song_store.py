@@ -106,3 +106,14 @@ class SongStore(QObject):
         if self._selected_song is not None and self._selected_song.id == song_id:
             self.select_song(None)
         self.load_songs_async(force=True)
+
+    def delete_songs(self, song_ids: list[str]) -> None:
+        """Delete several songs, reloading the library once at the end."""
+        removed = {song_id for song_id in song_ids}
+        if not removed:
+            return
+        for song_id in removed:
+            song_repo.delete_song(song_id)
+        if self._selected_song is not None and self._selected_song.id in removed:
+            self.select_song(None)
+        self.load_songs_async(force=True)

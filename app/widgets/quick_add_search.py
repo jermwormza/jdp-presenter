@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal, cast
 
 from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer, Signal
-from PySide6.QtGui import QGuiApplication, QKeyEvent
+from PySide6.QtGui import QGuiApplication, QKeyEvent, QPalette
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -94,6 +94,17 @@ class QuickAddSearch(QWidget):
         self._list.setMaximumHeight(220)
         self._list.setMinimumWidth(120)
         self._list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        # The popup never becomes the active window (WA_ShowWithoutActivating), so Qt would
+        # paint the current row with the near-invisible Inactive highlight. Mirror the Active
+        # colors so keyboard navigation with the arrow keys is clearly visible.
+        list_palette = self._list.palette()
+        for role in (QPalette.ColorRole.Highlight, QPalette.ColorRole.HighlightedText):
+            list_palette.setBrush(
+                QPalette.ColorGroup.Inactive,
+                role,
+                list_palette.brush(QPalette.ColorGroup.Active, role),
+            )
+        self._list.setPalette(list_palette)
         self._preview = QuickAddPreview(song_store, bible_store)
         self._status = QLabel()
         self._status.setObjectName("QuickAddStatus")
@@ -124,7 +135,10 @@ class QuickAddSearch(QWidget):
         self._focus_timer.setSingleShot(True)
         self._focus_timer.timeout.connect(self._hide_if_focus_left)
         self._search.textChanged.connect(self._on_query_changed)
-        self._list.itemActivated.connect(lambda _item: self._insert_current())
+        # itemDoubleClicked is more reliable than itemActivated here: the list lives in a
+        # non-activating ToolTip window and never has focus, which can suppress activation
+        # on some platforms. Enter-to-add is handled separately in eventFilter.
+        self._list.itemDoubleClicked.connect(self._on_item_double_clicked)
         self._list.currentRowChanged.connect(self._preview_row)
         song_store.songs_changed.connect(lambda _songs: self._refresh_results())
         if not song_store.songs:
@@ -152,7 +166,7 @@ class QuickAddSearch(QWidget):
                 self._insert_current()
                 return True
             if key_event is not None and key_event.key() in (Qt.Key.Key_Down, Qt.Key.Key_Up):
-                if self._timer.isActive():
+                if self._timer.isActive() or not self._popup.isVisible():
                     self._refresh_results()
                 if self._results and key_event.key() == Qt.Key.Key_Down:
                     next_row = min(self._list.currentRow() + 1, len(self._results) - 1)
@@ -172,9 +186,17 @@ class QuickAddSearch(QWidget):
         self._timer.start()
 
     def _hide_if_focus_left(self) -> None:
+        if self._popup.underMouse():
+            # The user is clicking inside the popup (e.g. the first click of a double click);
+            # hiding it now would swallow the second click.
+            return
         focus = QApplication.focusWidget()
         if focus is not self._search and not (focus and self._popup.isAncestorOf(focus)):
             self._popup.hide()
+
+    def _on_item_double_clicked(self, item: QListWidgetItem) -> None:
+        self._list.setCurrentItem(item)
+        self._insert_current()
 
     def _preview_row(self, row: int) -> None:
         if 0 <= row < len(self._results):

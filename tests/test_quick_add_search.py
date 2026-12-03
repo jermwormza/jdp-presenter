@@ -248,6 +248,28 @@ class QuickAddSearchTests(unittest.TestCase):
         self.assertFalse(widget._popup.isVisible())
         parent.close()
 
+    def test_double_click_adds_clicked_result_once(self) -> None:
+        self.song_store._songs.append(
+            Song("song-2", "Crown Him alternate", verses=[Verse("v1", "Alternate lyrics")])
+        )
+        parent = QWidget()
+        layout = QVBoxLayout(parent)
+        widget = QuickAddSearch(self.service_store, self.song_store, self.bible_store)
+        layout.addWidget(widget)
+        parent.show()
+        widget._search.setFocus()
+        widget._search.setText("Crown Him")
+        QTest.qWait(250)
+        item = widget._list.item(1)
+        position = widget._list.visualItemRect(item).center()
+        QTest.mouseClick(widget._list.viewport(), Qt.MouseButton.LeftButton, pos=position)
+        QTest.mouseDClick(widget._list.viewport(), Qt.MouseButton.LeftButton, pos=position)
+        QTest.qWait(50)
+        assert self.service_store.service is not None
+        self.assertEqual(len(self.service_store.service.items), 1)
+        self.assertEqual(self.service_store.service.items[0].song_id, "song-2")
+        parent.close()
+
     def test_scripture_preview_does_not_change_active_translation(self) -> None:
         other = BibleTranslation("other", "Other", "OTH", "en")
         self.bible_store._active = other

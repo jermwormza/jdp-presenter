@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import re
+import unicodedata
+from difflib import SequenceMatcher
 
-from app.models.song import Verse
+from app.models.song import Song, Verse
 
 _PUNCTUATION_RE = re.compile(r"[^\w\s]", re.UNICODE)
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -13,6 +15,54 @@ def normalize_search_text(text: str) -> str:
     """Casefold, strip punctuation, and collapse whitespace so searches ignore apostrophes
     (straight or curly), commas, and spacing differences between the query and the library."""
     return _WHITESPACE_RE.sub(" ", _PUNCTUATION_RE.sub("", text)).casefold().strip()
+
+
+_NON_ALNUM_RE = re.compile(r"[^0-9a-z]+")
+
+
+def normalize_song_title(title: str) -> str:
+    """Aggressively normalize a title for duplicate detection: strip accents, casefold,
+    turn punctuation/strange characters into spaces, and collapse whitespace."""
+    decomposed = unicodedata.normalize("NFKD", title)
+    stripped = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return _NON_ALNUM_RE.sub(" ", stripped.casefold()).strip()
+
+
+def find_duplicate_song_groups(
+    songs: list[Song], *, similarity: float = 0.88
+) -> list[list[Song]]:
+    """Group songs that look like duplicates of each other.
+
+    Titles are compared after `normalize_song_title`, so case, punctuation, accents, and
+    spacing differences are ignored. Near-identical normalized titles (alternate spellings,
+    small typos) are also merged when their similarity ratio reaches `similarity`.
+    """
+    exact: dict[str, list[Song]] = {}
+    for song in songs:
+        key = normalize_song_title(song.title)
+        if key:
+            exact.setdefault(key, []).append(song)
+
+    merged: list[tuple[str, list[Song]]] = []
+    matcher = SequenceMatcher(autojunk=False)
+    for key, members in exact.items():
+        matcher.set_seq1(key)
+        target: list[Song] | None = None
+        for existing_key, existing_members in merged:
+            matcher.set_seq2(existing_key)
+            if (
+                matcher.real_quick_ratio() >= similarity
+                and matcher.quick_ratio() >= similarity
+                and matcher.ratio() >= similarity
+            ):
+                target = existing_members
+                break
+        if target is not None:
+            target.extend(members)
+        else:
+            merged.append((key, list(members)))
+
+    return [members for _key, members in merged if len(members) > 1]
 
 
 _HEADER_RE = re.compile(

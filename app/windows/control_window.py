@@ -96,6 +96,7 @@ from app.widgets.recordings_pane import RecordingsPane
 from app.widgets.service_list import ServiceList
 from app.widgets.settings_dialog import SettingsDialog
 from app.widgets.song_browser import SongBrowser
+from app.widgets.song_deduplicator import SongDeduplicatorDialog
 from app.widgets.theme_editor import ThemeEditor
 from app.widgets.theme_gallery import ThemeGallery
 from app.widgets.update_dialog import UpdateDownloadDialog, install_instructions
@@ -230,6 +231,8 @@ class ControlWindow(QMainWindow):
         self._add_action(file_menu, "Import…", self._open_import_dialog)
         self._add_action(file_menu, "Export…", self._open_export_dialog)
         self._add_action(file_menu, "Print…", self._open_print_dialog)
+        file_menu.addSeparator()
+        self._add_action(file_menu, "Find Duplicate Songs…", self._open_song_deduplicator)
         file_menu.addSeparator()
         self._add_action(file_menu, "Settings…", self._open_settings_dialog)
         insert_menu = menu_bar.addMenu("&Insert")
@@ -738,6 +741,8 @@ class ControlWindow(QMainWindow):
         MediaBrowser(self._service_store, parent=self).exec()
     def _open_import_dialog(self) -> None:
         ImportDialog(self._bible_store, self._song_store, parent=self).exec()
+    def _open_song_deduplicator(self) -> None:
+        SongDeduplicatorDialog(self._song_store, parent=self).exec()
     def _open_theme_editor(self) -> None:
         if self._service_store.service is None:
             return

@@ -10,7 +10,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QEvent, Qt, QThreadPool, QUrl
-from PySide6.QtGui import QColor, QFocusEvent, QImage
+from PySide6.QtGui import QColor, QFocusEvent, QImage, QKeySequence, QShortcut
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLineEdit, QVBoxLayout, QWidget
 
@@ -217,6 +217,55 @@ class QuickAddSearchTests(unittest.TestCase):
         QTest.keyClick(widget._search, Qt.Key.Key_Return)
         assert self.service_store.service is not None
         self.assertEqual(self.service_store.service.items[0].song_id, "song-2")
+
+    def test_window_shortcuts_do_not_steal_quick_add_navigation_or_enter(self) -> None:
+        self.song_store._songs.append(
+            Song("song-2", "Crown Him alternate", verses=[Verse("v1", "Alternate lyrics")])
+        )
+        parent = QWidget()
+        layout = QVBoxLayout(parent)
+        widget = QuickAddSearch(self.service_store, self.song_store, self.bible_store)
+        other = QLineEdit()
+        layout.addWidget(widget)
+        layout.addWidget(other)
+        activated: list[str] = []
+        shortcuts = []
+        for key in ("Down", "Up", "Return", "Enter", "Escape"):
+            shortcut = QShortcut(QKeySequence(key), parent)
+            shortcut.activated.connect(lambda key=key: activated.append(key))
+            shortcuts.append(shortcut)
+        try:
+            parent.show()
+            parent.activateWindow()
+            widget._search.setFocus()
+            QTest.qWait(50)
+            window = parent.windowHandle()
+            assert window is not None
+            for enter_key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                widget._search.setText("Crown Him")
+                QTest.qWait(180)
+                self.assertIs(QApplication.focusWidget(), widget._search)
+                QTest.keyClick(window, Qt.Key.Key_Down)
+                self.assertEqual(widget._list.currentRow(), 1)
+                QTest.keyClick(window, Qt.Key.Key_Up)
+                self.assertEqual(widget._list.currentRow(), 0)
+                QTest.keyClick(window, Qt.Key.Key_Down)
+                QTest.keyClick(window, enter_key)
+            assert self.service_store.service is not None
+            self.assertEqual(
+                [item.song_id for item in self.service_store.service.items],
+                ["song-2", "song-2"],
+            )
+            widget._search.setText("Crown Him")
+            QTest.keyClick(window, Qt.Key.Key_Escape)
+            self.assertEqual(widget._search.text(), "")
+            self.assertEqual(activated, [])
+            other.setFocus()
+            QTest.qWait(20)
+            QTest.keyClick(window, Qt.Key.Key_Down)
+            self.assertEqual(activated, ["Down"])
+        finally:
+            parent.close()
 
     def test_visible_popup_keeps_focus_and_mouse_selection_updates_preview(self) -> None:
         self.song_store._songs.append(

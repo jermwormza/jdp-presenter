@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from difflib import SequenceMatcher
+from collections import Counter
+from dataclasses import dataclass
 
 from app.models.song import Song, Verse
 
@@ -17,52 +18,81 @@ def normalize_search_text(text: str) -> str:
     return _WHITESPACE_RE.sub(" ", _PUNCTUATION_RE.sub("", text)).casefold().strip()
 
 
-_NON_ALNUM_RE = re.compile(r"[^0-9a-z]+")
-
-
 def normalize_song_title(title: str) -> str:
-    """Aggressively normalize a title for duplicate detection: strip accents, casefold,
-    turn punctuation/strange characters into spaces, and collapse whitespace."""
-    decomposed = unicodedata.normalize("NFKD", title)
-    stripped = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
-    return _NON_ALNUM_RE.sub(" ", stripped.casefold()).strip()
+    """Ignore case, accents, punctuation, and invisible characters without losing scripts."""
+    decomposed = unicodedata.normalize("NFKD", title.casefold())
+    stripped = "".join(
+        ch if ch.isalnum() or ch.isspace() else " " if unicodedata.category(ch) == "Pd" else ""
+        for ch in decomposed
+        if not unicodedata.combining(ch)
+    )
+    return _WHITESPACE_RE.sub(" ", stripped).strip()
+
+
+@dataclass(frozen=True)
+class _SongFingerprint:
+    title: Counter[str]
+    lyrics: Counter[str]
+    title_size: int
+    lyrics_size: int
+
+
+def _trigrams(text: str) -> Counter[str]:
+    if not text:
+        return Counter()
+    size = min(3, len(text))
+    return Counter(text[index:index + size] for index in range(len(text) - size + 1))
+
+
+def _fingerprint(song: Song) -> _SongFingerprint:
+    title = _trigrams(normalize_song_title(song.title))
+    lyrics = _trigrams(normalize_song_title(" ".join(verse.text for verse in song.verses)))
+    return _SongFingerprint(title, lyrics, sum(title.values()), sum(lyrics.values()))
+
+
+def _dice(left: Counter[str], right: Counter[str], size: int) -> float:
+    return 2 * sum((left & right).values()) / size if size else 0.0
+
+
+def _fingerprint_similarity(left: _SongFingerprint, right: _SongFingerprint) -> float:
+    title = _dice(left.title, right.title, left.title_size + right.title_size)
+    if not left.lyrics_size and not right.lyrics_size:
+        return title
+    lyrics = _dice(left.lyrics, right.lyrics, left.lyrics_size + right.lyrics_size)
+    return 0.25 * title + 0.75 * lyrics
+
+
+def song_similarity(left: Song, right: Song) -> float:
+    """Return a 0..1 match score: 25% title and 75% lyrics, using trigram Dice overlap.
+
+    Both fields ignore case, accents, punctuation, and whitespace differences. Lyric
+    labels and playback order do not affect the score. If neither song has lyrics,
+    only the titles are compared; missing lyrics in just one song count as no match.
+    """
+    return _fingerprint_similarity(_fingerprint(left), _fingerprint(right))
 
 
 def find_duplicate_song_groups(
-    songs: list[Song], *, similarity: float = 0.88
+    songs: list[Song], *, similarity: float = 0.75
 ) -> list[list[Song]]:
-    """Group songs that look like duplicates of each other.
-
-    Titles are compared after `normalize_song_title`, so case, punctuation, accents, and
-    spacing differences are ignored. Near-identical normalized titles (alternate spellings,
-    small typos) are also merged when their similarity ratio reaches `similarity`.
-    """
-    exact: dict[str, list[Song]] = {}
-    for song in songs:
-        key = normalize_song_title(song.title)
-        if key:
-            exact.setdefault(key, []).append(song)
-
-    merged: list[tuple[str, list[Song]]] = []
-    matcher = SequenceMatcher(autojunk=False)
-    for key, members in exact.items():
-        matcher.set_seq1(key)
-        target: list[Song] | None = None
-        for existing_key, existing_members in merged:
-            matcher.set_seq2(existing_key)
-            if (
-                matcher.real_quick_ratio() >= similarity
-                and matcher.quick_ratio() >= similarity
-                and matcher.ratio() >= similarity
+    """Group candidates only when every pair meets the threshold, avoiding match chains."""
+    if not 0 < similarity <= 1:
+        raise ValueError("Song similarity must be greater than 0 and no greater than 1.")
+    groups: list[list[tuple[Song, _SongFingerprint]]] = []
+    for song in sorted(songs, key=lambda entry: (normalize_song_title(entry.title), entry.id)):
+        fingerprint = _fingerprint(song)
+        if not fingerprint.title_size and not fingerprint.lyrics_size:
+            continue
+        for group in groups:
+            if all(
+                _fingerprint_similarity(fingerprint, member) >= similarity
+                for _, member in group
             ):
-                target = existing_members
+                group.append((song, fingerprint))
                 break
-        if target is not None:
-            target.extend(members)
         else:
-            merged.append((key, list(members)))
-
-    return [members for _key, members in merged if len(members) > 1]
+            groups.append([(song, fingerprint)])
+    return [[song for song, _ in group] for group in groups if len(group) > 1]
 
 
 _HEADER_RE = re.compile(

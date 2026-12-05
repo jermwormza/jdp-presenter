@@ -146,7 +146,22 @@ class QuickAddSearch(QWidget):
         if not bible_store.index:
             bible_store.load_index()
 
-    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 (Qt override)
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if (
+            watched is self._search
+            and event.type() == QEvent.Type.ShortcutOverride
+            and isinstance(event, QKeyEvent)
+            and event.key() in (
+                Qt.Key.Key_Down,
+                Qt.Key.Key_Up,
+                Qt.Key.Key_Return,
+                Qt.Key.Key_Enter,
+                Qt.Key.Key_Escape,
+            )
+        ):
+            # QShortcut dispatch precedes KeyPress, even when the input has focus.
+            event.accept()
+            return True
         if watched is self._popup and event.type() == QEvent.Type.Hide:
             self._preview.clear()
         elif watched is self._search and event.type() == QEvent.Type.FocusIn:

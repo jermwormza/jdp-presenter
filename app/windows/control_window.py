@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from PySide6.QtCore import QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QSlider,
     QSplitter,
     QToolBar,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -50,14 +51,16 @@ from app.stores.song_store import SongStore
 from app.stores.theme_store import ThemeStore
 from app.utils.icons import (
     delete_icon,
+    enter_fullscreen_icon,
+    exit_fullscreen_icon,
     export_icon,
+    hide_output_icon,
     import_icon,
     media_icon,
     move_down_icon,
     move_up_icon,
     new_icon,
     open_icon,
-    output_screen_icon,
     pause_icon,
     play_icon,
     print_icon,
@@ -65,6 +68,7 @@ from app.utils.icons import (
     record_icon,
     save_icon,
     scripture_icon,
+    show_output_icon,
     song_icon,
     stop_icon,
     text_icon,
@@ -130,6 +134,7 @@ class ControlWindow(QMainWindow):
         self._theme_store = theme_store
         self._settings_store = settings_store
         self._output_window = output_window
+        self._output_normal_geometry: QRect | None = None
         self._update_checker = UpdateChecker(self)
         self._update_check_silent = False
         self._update_checker.update_available.connect(self._on_update_available)
@@ -432,6 +437,17 @@ class ControlWindow(QMainWindow):
         self._show_hide_action = QAction("")
         self._show_hide_action.triggered.connect(self._toggle_show_hide)
         toolbar.addAction(self._show_hide_action)
+        show_hide_button = toolbar.widgetForAction(self._show_hide_action)
+        if isinstance(show_hide_button, QToolButton):
+            show_hide_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self._fullscreen_action = QAction("", self)
+        self._fullscreen_action.triggered.connect(self._toggle_output_fullscreen)
+        toolbar.addAction(self._fullscreen_action)
+        fullscreen_button = toolbar.widgetForAction(self._fullscreen_action)
+        if isinstance(fullscreen_button, QToolButton):
+            fullscreen_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self._output_window.installEventFilter(self)
+        self._update_fullscreen_button()
         toolbar.addSeparator()
         decrease_action = QAction("A-", self)
         decrease_action.triggered.connect(self._output_store.decrease_font_scale)
@@ -463,10 +479,6 @@ class ControlWindow(QMainWindow):
         self._qr_code_toolbar_action.setToolTip("Show QR Code for Remote Control")
         self._qr_code_toolbar_action.triggered.connect(self._toggle_qr_code)
         toolbar.addAction(self._qr_code_toolbar_action)
-        secondary_output_action = QAction(output_screen_icon(), "", self)
-        secondary_output_action.setToolTip("View Output on Secondary Screen")
-        secondary_output_action.triggered.connect(self.show_output_on_secondary)
-        toolbar.addAction(secondary_output_action)
         return toolbar
     def _build_media_transport_toolbar(self) -> QToolBar:
         toolbar = QToolBar("Media")
@@ -591,9 +603,39 @@ class ControlWindow(QMainWindow):
     def _update_show_hide_button(self, is_black: bool) -> None:
         text = "Show" if is_black else "Hide"
         self._show_hide_action.setText(text)
+        self._show_hide_action.setToolTip(f"{text} Output")
+        self._show_hide_action.setIcon(show_output_icon() if is_black else hide_output_icon())
         menu_action = getattr(self, "_show_hide_menu_action", None)
         if menu_action is not None:
             menu_action.setText(text)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if watched is self._output_window and event.type() == QEvent.Type.WindowStateChange:
+            if self._output_window.isFullScreen():
+                if self._output_normal_geometry is None:
+                    self._output_normal_geometry = self._output_window.normalGeometry()
+            else:
+                self._output_normal_geometry = None
+            self._update_fullscreen_button()
+        return super().eventFilter(watched, event)
+
+    def _update_fullscreen_button(self) -> None:
+        fullscreen = self._output_window.isFullScreen()
+        text = "Exit Full Screen" if fullscreen else "Show Output Full Screen"
+        self._fullscreen_action.setText(text)
+        self._fullscreen_action.setToolTip(text)
+        self._fullscreen_action.setIcon(
+            exit_fullscreen_icon() if fullscreen else enter_fullscreen_icon()
+        )
+
+    def _toggle_output_fullscreen(self) -> None:
+        if self._output_window.isFullScreen():
+            geometry = self._output_normal_geometry
+            self._output_window.showNormal()
+            if geometry is not None and geometry.isValid():
+                self._output_window.setGeometry(geometry)
+        else:
+            self.show_output_on_secondary()
     def _toggle_qr_code(self, checked: bool) -> None:
         self._qr_code_menu_action.setChecked(checked)
         self._qr_code_toolbar_action.setChecked(checked)
@@ -821,6 +863,8 @@ class ControlWindow(QMainWindow):
         target = preferred_output_screen()
         if target is None:
             return
+        if not self._output_window.isFullScreen() and self._output_window.isVisible():
+            self._output_normal_geometry = self._output_window.geometry()
         self._display_store.set_target_screen(target)
         self._output_window.setGeometry(target.geometry())
         self._output_window.showFullScreen()

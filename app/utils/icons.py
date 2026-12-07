@@ -285,6 +285,57 @@ def output_screen_icon(color: QColor | None = None) -> QIcon:
     return QIcon(pixmap)
 
 
+def _eye_icon(color: QColor | None, crossed_out: bool) -> QIcon:
+    pixmap, painter = _new_painter(color)
+    painter.setPen(_get_pen(color))
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    eye = QPainterPath()
+    eye.moveTo(3, 14)
+    eye.cubicTo(9, 5, 19, 5, 25, 14)
+    eye.cubicTo(19, 23, 9, 23, 3, 14)
+    painter.drawPath(eye)
+    painter.drawEllipse(QRectF(11, 11, 6, 6))
+    if crossed_out:
+        painter.drawLine(QPointF(5, 5), QPointF(23, 23))
+    painter.end()
+    return QIcon(pixmap)
+
+
+@_prefer_font_awesome("fa6s.eye")
+def show_output_icon(color: QColor | None = None) -> QIcon:
+    return _eye_icon(color, False)
+
+
+@_prefer_font_awesome("fa6s.eye-slash")
+def hide_output_icon(color: QColor | None = None) -> QIcon:
+    return _eye_icon(color, True)
+
+
+def _fullscreen_icon(color: QColor | None, entering: bool) -> QIcon:
+    pixmap, painter = _new_painter(color)
+    painter.setPen(_get_pen(color))
+    for x, y in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
+        outer = QPointF(14 + 9 * x, 14 + 9 * y)
+        inner = QPointF(14 + 4 * x, 14 + 4 * y)
+        tip = outer if entering else inner
+        painter.drawLine(inner, outer)
+        direction = -1 if entering else 1
+        painter.drawLine(tip, tip + QPointF(direction * 4 * x, 0))
+        painter.drawLine(tip, tip + QPointF(0, direction * 4 * y))
+    painter.end()
+    return QIcon(pixmap)
+
+
+@_prefer_font_awesome("fa6s.expand")
+def enter_fullscreen_icon(color: QColor | None = None) -> QIcon:
+    return _fullscreen_icon(color, True)
+
+
+@_prefer_font_awesome("fa6s.compress")
+def exit_fullscreen_icon(color: QColor | None = None) -> QIcon:
+    return _fullscreen_icon(color, False)
+
+
 @_prefer_font_awesome("fa6s.circle", "#ff5b62")
 def record_icon(color: QColor | None = None) -> QIcon:
     """A red filled circle."""

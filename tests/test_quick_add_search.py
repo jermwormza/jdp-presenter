@@ -165,6 +165,31 @@ class QuickAddSearchTests(unittest.TestCase):
         self.assertEqual(widget.sizeHint().height(), initial_height)
         self.assertFalse(widget._popup.isHidden())
 
+    def test_horizontal_scrollbar_does_not_clip_result_rows(self) -> None:
+        self.song_store._songs = [
+            Song(f"song-{i}", f"Crown Him {'very long title ' * 15} {i}")
+            for i in range(3)
+        ]
+        widget = QuickAddSearch(self.service_store, self.song_store, self.bible_store)
+        widget.show()
+        try:
+            widget._search.setText("Crown Him")
+            widget._refresh_results()
+            QTest.qWait(100)
+            self.assertTrue(widget._list.horizontalScrollBar().isVisible())
+            last_row = widget._list.visualItemRect(widget._list.item(2))
+            self.assertLess(last_row.bottom(), widget._list.viewport().height())
+            long_height = widget._list.height()
+            self.song_store._songs = [
+                Song(f"song-{i}", f"Crown Him {i}") for i in range(3)
+            ]
+            widget._refresh_results()
+            QTest.qWait(100)
+            self.assertFalse(widget._list.horizontalScrollBar().isVisible())
+            self.assertLess(widget._list.height(), long_height)
+        finally:
+            widget.close()
+
     def test_enter_inserts_first_result_when_multiple_are_listed(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             media_path = Path(temporary_directory) / "Crown Him background.jpg"

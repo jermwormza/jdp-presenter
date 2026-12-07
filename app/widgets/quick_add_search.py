@@ -94,6 +94,7 @@ class QuickAddSearch(QWidget):
         self._list.setMaximumHeight(220)
         self._list.setMinimumWidth(120)
         self._list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._list.horizontalScrollBar().rangeChanged.connect(self._resize_results_list)
         # The popup never becomes the active window (WA_ShowWithoutActivating), so Qt would
         # paint the current row with the near-invisible Inactive highlight. Mirror the Active
         # colors so keyboard navigation with the arrow keys is clearly visible.
@@ -297,9 +298,21 @@ class QuickAddSearch(QWidget):
                 0,
             )
             self._list.setCurrentRow(selected_row)
-            row_height = max(self._list.sizeHintForRow(0), 24)
-            self._list.setFixedHeight(min(220, row_height * min(len(self._results), 8) + 2))
+            self._resize_results_list()
         self._show_popup()
+
+    def _resize_results_list(self, *_args: int) -> None:
+        if not self._results:
+            return
+        row_height = max(self._list.sizeHintForRow(0), 24)
+        height = min(220, row_height * min(len(self._results), 8) + 2 * self._list.frameWidth())
+        scrollbar = self._list.horizontalScrollBar()
+        if scrollbar.maximum() > 0:
+            height += scrollbar.sizeHint().height()
+        if self._list.height() != height:
+            self._list.setFixedHeight(height)
+            if self._popup.isVisible():
+                self._show_popup()
 
     def _show_popup(self) -> None:
         anchor = self._search.mapToGlobal(QPoint(0, 0))

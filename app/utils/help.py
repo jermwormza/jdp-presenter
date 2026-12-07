@@ -42,7 +42,10 @@ HELP_ICONS: dict[str, Callable[[], QIcon]] = {
     "play": icons.play_icon,
     "pause": icons.pause_icon,
     "qr": icons.qr_icon,
-    "output_screen": icons.output_screen_icon,
+    "show_output": icons.show_output_icon,
+    "hide_output": icons.hide_output_icon,
+    "enter_fullscreen": icons.enter_fullscreen_icon,
+    "exit_fullscreen": icons.exit_fullscreen_icon,
 }
 
 
